@@ -1,2 +1,4 @@
 # Bash_Scripts
-Some Small bash_Scripts to automate tasks
+🛠️ Bash Automation Scripts
+
+A lightweight collection of Bash scripts to automate everyday terminal and system tasks.
