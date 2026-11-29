@@ -9,6 +9,7 @@ RES='\033[0m'
 BLUE='\033[0;34m'
 CYAN='\033[0;36m'
 PURPLE='\033[0;35m'
+YELLOW='\033[1;33m'
 
 max=5
 j=1
@@ -23,101 +24,125 @@ has_journal_group() {
 }
 
 has_systemd_journal() {
-    command -v journalctl >/dev/null 2>&1 || \
-        [ -d /var/log/journal ] || \
-        [ -d /run/log/journal ]
+    command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ]
 }
 
 gr_conf() {
     if ! has_systemd_journal; then
-        printf "\t${RED}Warning: systemd-journal / journalctl not found. Falling back to text logs if available.${RES}\n"
+        printf "\t%bWarning: systemd-journal / journalctl not found. Falling back to text logs if available.%b\n" "${RED}" "${RES}"
         return 0
     fi
 
-    if started_with_sudo || has_journal_group; then
-        printf "\t${GREEN}Access check passed: privileged or systemd-journal access available.${RES}\n"
+    if [ "$EUID" -eq 0 ] || started_with_sudo; then
+        printf "\t%bAccess check passed: %brunning with root privileges (You may harm your system).%b\n" "${GREEN}" "${RED}" "${RES}"
+    elif has_journal_group; then
+        printf "\t%bAccess check passed: %buser is in systemd-journal group.%b\n" "${GREEN}" "${RED}" "${RES}"
     else
-        printf "\t${RED}Warning: Not running with sudo and not in systemd-journal group.${RES}\n"
+        printf "\t%bWarning: Not running with sudo and not in systemd-journal group.%b\n" "${RED}" "${RES}"
+        printf "\t%bTip: %bConsider running with 'sudo' or adding your user to the 'systemd-journal' group.%b\n" "${YELLOW}" "${BLUE}" "${RES}"
     fi
 }
 
 fallback_text_logs() {
-    tail -n 50 -F /var/log/syslog /var/log/messages 2>/dev/null || true
+    local files=()
+    local f
+    for f in /var/log/syslog /var/log/messages; do
+        [[ -r "$f" ]] && files+=("$f")
+    done
+
+    if (( ${#files[@]} == 0 )); then
+        printf "\t%bNo readable text logs found (/var/log/syslog or /var/log/messages).%b\n" "${RED}" "${RES}" >&2
+        return 0
+    fi
+
+    tail -n 50 -F "${files[@]}" 2>/dev/null || true
 }
 
 run_live_logs() {
     if ! has_systemd_journal; then
-        printf "\t${CYAN}systemd-journal not available; viewing text logs instead.${RES}\n"
+        printf "\t%bsystemd-journal not available; viewing text logs instead.%b\n" "${CYAN}" "${RES}"
         fallback_text_logs
         return 0
     fi
 
-    if started_with_sudo || has_journal_group; then
+    if [ "$EUID" -eq 0 ] || started_with_sudo || has_journal_group; then
         journalctl -qf || true
     else
-        printf "\t${RED}Running without sudo and outside systemd-journal group (limited view).${RES}\n" >&2
-        printf "\t${CYAN}Run with 'sudo %s' if you want full log access.${RES}\n" "$0" >&2
+        printf "\t%bRunning without sudo and outside systemd-journal group (limited view).%b\n" "${RED}" "${RES}" >&2
+        printf "\t%bRun with 'sudo %s' if you want full log access.%b\n\n" "${CYAN}" "$0" "${RES}" >&2
         journalctl -qf || true
     fi
 }
 
 follow_boot_logs() {
     if ! has_systemd_journal; then
-        printf "\t${CYAN}systemd-journal not available; showing recent text logs instead.${RES}\n"
+        printf "\t%bsystemd-journal not available; showing recent text logs instead.%b\n" "${CYAN}" "${RES}"
         fallback_text_logs
         return 0
     fi
 
-    if ! started_with_sudo && ! has_journal_group; then
-        printf "\t${RED}Running without sudo and outside systemd-journal group (limited view).${RES}\n" >&2
-        printf "\t${CYAN}Run with 'sudo %s' if you want full log access.${RES}\n" "$0" >&2
+    if [ "$EUID" -ne 0 ] && ! started_with_sudo && ! has_journal_group; then
+        printf "\t%bRunning without sudo and outside systemd-journal group (limited view).%b\n" "${RED}" "${RES}" >&2
+        printf "\t%bRun with 'sudo %s' if you want full log access.%b\n\n" "${CYAN}" "$0" "${RES}" >&2
     fi
 
     local boot_choice
-    read -r -p $'\n\tView (c)urrent boot or (p)revious boot? [c/p]: ' boot_choice
+    read -r -p $'\n\tView (c)urrent boot (live) or (p)revious boot (static)? [c/p]: ' boot_choice
     case "${boot_choice,,}" in
         p|prev|previous)
+            if ! journalctl --list-boots 2>/dev/null | grep -qE '^\s*-1\b'; then
+                printf "\t%bNo previous boot logs found (persistent journal may be disabled).%b\n" "${RED}" "${RES}" >&2
+                return 0
+            fi
             journalctl -b -1 || true
             ;;
         c|curr|current|"")
             journalctl -qf -b || true
             ;;
         *)
-            printf "\t${RED}Invalid boot option. Returning to submenu.${RES}\n"
+            printf "\t%bInvalid boot option. Returning to submenu.%b\n" "${RED}" "${RES}"
             ;;
     esac
 }
 
 vifo() {
-    printf "\n\t${CYAN}1). Follow Logs (current or previous boot).${RES}\n"
-    printf "\t${BLUE}2). View Live Logs.${RES}\n"
-
     local i sub_choice
-    for ((i = 1; i <= 2; i++)); do
-        read -r -p $'\n\tEnter your choice (1-2): ' sub_choice
-        if [[ ! "$sub_choice" =~ ^[1-2]$ ]]; then
-            if ((i == 1)); then
-                printf "\n\t${RED}Invalid choice. 1 attempt remaining.${RES}\n"
-            else
-                printf "\n\t${RED}Invalid choice. Returning to main menu.${RES}\n"
-            fi
-            continue
-        fi
 
-        case "$sub_choice" in
-            1)
-                printf "\n\t${PURPLE}You selected Follow Logs.${RES}\n"
-                follow_boot_logs
-                ;;
-            2)
-                printf "\n\t${PURPLE}You selected View Live Logs.\n${RES}\n"
-                run_live_logs
-                ;;
-        esac
-        return 0
+    while true; do
+        printf "\n\t%b1). Follow Logs (current or previous boot).%b\n" "${CYAN}" "${RES}"
+        printf "\t%b2). View Live Logs.%b\n" "${BLUE}" "${RES}"
+        printf "\t%b3). Return to main menu.%b\n" "${YELLOW:-$CYAN}" "${RES}"
+
+        for ((i = 1; i <= 2; i++)); do
+            read -r -p $'\n\tEnter your choice (1-3): ' sub_choice
+            if [[ ! "$sub_choice" =~ ^[1-3]$ ]] && [[ ! "${sub_choice,,}" == "q" ]]; then
+                if ((i == 1)); then
+                    printf "\n\t%bInvalid choice. 1 attempt remaining.%b\n" "${RED}" "${RES}"
+                else
+                    printf "\n\t%bInvalid choice. Returning to main menu.%b\n" "${RED}" "${RES}"
+                    return 0
+                fi
+                continue
+            fi
+
+            case "${sub_choice,,}" in
+                1)
+                    printf "\n\t%bYou selected Follow Logs.%b\n" "${PURPLE}" "${RES}"
+                    follow_boot_logs
+                    break
+                    ;;
+                2)
+                    printf "\n\t%bYou selected View Live Logs.%b\n" "${PURPLE}" "${RES}"
+                    run_live_logs
+                    break
+                    ;;
+                3|q)
+                    return 0
+                    ;;
+            esac
+        done
     done
 }
-
 exco() {
     printf "\t${GREEN}Extracting & Correlating is not implemented yet.${RES}\n"
 }
